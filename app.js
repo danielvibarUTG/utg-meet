@@ -1,29 +1,37 @@
 const els = {
-  screenVideo: document.querySelector("#screenVideo"),
-  emptyState: document.querySelector("#emptyState"),
+  mainVideo: document.querySelector("#mainVideo"),
+  stageEmpty: document.querySelector("#stageEmpty"),
   roomInput: document.querySelector("#roomInput"),
   signalText: document.querySelector("#signalText"),
   peerIdText: document.querySelector("#peerIdText"),
   participantCount: document.querySelector("#participantCount"),
+  sidebarCount: document.querySelector("#sidebarCount"),
   connectionState: document.querySelector("#connectionState"),
-  shareBtn: document.querySelector("#shareBtn"),
   joinBtn: document.querySelector("#joinBtn"),
+  shareBtn: document.querySelector("#shareBtn"),
+  micBtn: document.querySelector("#micBtn"),
   randomBtn: document.querySelector("#randomBtn"),
   copyBtn: document.querySelector("#copyBtn"),
   leaveBtn: document.querySelector("#leaveBtn"),
   controlBar: document.querySelector("#controlBar"),
   hideControlsBtn: document.querySelector("#hideControlsBtn"),
   showControlsBtn: document.querySelector("#showControlsBtn"),
+  participantList: document.querySelector("#participantList"),
 };
 
 const state = {
   peer: null,
-  call: null,
-  conn: null,
-  screenStream: null,
-  placeholderStream: null,
   roomCode: "",
-  role: "idle",
+  localId: "",
+  isHost: false,
+  selectedId: "",
+  screenStream: null,
+  micStream: null,
+  micMuted: true,
+  placeholderTrack: null,
+  participants: new Map(),
+  conns: new Map(),
+  calls: new Map(),
 };
 
 const peerOptions = {
@@ -49,6 +57,12 @@ function randomRoomCode() {
   return Array.from(bytes, (byte) => (byte % 36).toString(36).toUpperCase()).join("");
 }
 
+function participantName(id) {
+  if (!id) return "Guest";
+  if (id === state.localId) return "You";
+  return id === state.roomCode ? "Room Host" : `Guest ${id.slice(-4)}`;
+}
+
 function setStatus(text, type = "idle") {
   els.signalText.textContent = text;
   document.querySelectorAll(".status-dot").forEach((dot) => {
@@ -57,11 +71,13 @@ function setStatus(text, type = "idle") {
   });
 }
 
-function setConnection(text, participants = null) {
+function setConnection(text) {
   els.connectionState.textContent = text;
-  if (participants) {
-    els.participantCount.textContent = participants;
-  }
+}
+
+function setIconButton(button, icon, label) {
+  button.innerHTML = `<i data-lucide="${icon}"></i><span>${label}</span>`;
+  window.lucide?.createIcons();
 }
 
 function setRoom(code) {
@@ -77,13 +93,322 @@ function setRoom(code) {
   window.history.replaceState({}, "", url);
 }
 
-function setVideoStream(stream) {
-  els.screenVideo.srcObject = stream;
-  els.emptyState.classList.toggle("hidden", Boolean(stream));
+function getParticipant(id) {
+  if (!state.participants.has(id)) {
+    state.participants.set(id, {
+      id,
+      name: participantName(id),
+      stream: null,
+      sharing: false,
+      micMuted: true,
+      isLocal: id === state.localId,
+    });
+  }
+  return state.participants.get(id);
 }
 
-async function ensureScreenStream() {
-  if (state.screenStream) return state.screenStream;
+function updateLocalParticipant() {
+  if (!state.localId) return;
+  const local = getParticipant(state.localId);
+  local.name = "You";
+  local.isLocal = true;
+  local.stream = getPublishStream();
+  local.sharing = Boolean(state.screenStream);
+  local.micMuted = state.micMuted || !state.micStream;
+}
+
+function getPlaceholderTrack() {
+  if (state.placeholderTrack && state.placeholderTrack.readyState === "live") {
+    return state.placeholderTrack;
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 360;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#050708";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = "#13c6b4";
+  ctx.lineWidth = 8;
+  ctx.strokeRect(236, 122, 168, 96);
+  ctx.fillStyle = "#13c6b4";
+  ctx.fillRect(304, 218, 32, 44);
+  ctx.fillRect(274, 264, 92, 8);
+  state.placeholderTrack = canvas.captureStream(1).getVideoTracks()[0];
+  return state.placeholderTrack;
+}
+
+function getPublishStream() {
+  const stream = new MediaStream();
+  const screenTrack = state.screenStream?.getVideoTracks()[0];
+  stream.addTrack(screenTrack && screenTrack.readyState === "live" ? screenTrack : getPlaceholderTrack());
+
+  const micTrack = state.micStream?.getAudioTracks()[0];
+  if (micTrack && micTrack.readyState === "live") {
+    micTrack.enabled = !state.micMuted;
+    stream.addTrack(micTrack);
+  }
+
+  return stream;
+}
+
+function shouldInitiateCall(remoteId) {
+  return state.localId && remoteId && state.localId < remoteId;
+}
+
+function send(conn, message) {
+  if (conn?.open) {
+    conn.send({ ...message, from: state.localId });
+  }
+}
+
+function broadcast(message, exceptId = "") {
+  state.conns.forEach((conn, peerId) => {
+    if (peerId !== exceptId) send(conn, message);
+  });
+}
+
+function broadcastPresence() {
+  updateLocalParticipant();
+  broadcast({
+    type: "presence",
+    sharing: Boolean(state.screenStream),
+    micMuted: state.micMuted || !state.micStream,
+    name: "You",
+  });
+  renderParticipants();
+}
+
+function currentPeerIds() {
+  return Array.from(state.participants.keys()).filter((id) => id !== state.localId);
+}
+
+function attachDataConnection(conn) {
+  const peerId = conn.peer;
+  if (state.conns.has(peerId)) return;
+
+  state.conns.set(peerId, conn);
+  getParticipant(peerId);
+  renderParticipants();
+
+  conn.on("open", () => {
+    send(conn, {
+      type: "hello",
+      room: state.roomCode,
+      sharing: Boolean(state.screenStream),
+      micMuted: state.micMuted || !state.micStream,
+      name: participantName(state.localId),
+    });
+
+    if (state.isHost) {
+      send(conn, {
+        type: "roster",
+        peers: Array.from(state.participants.keys()).filter((id) => id !== peerId),
+      });
+      broadcast({ type: "peer-joined", id: peerId }, peerId);
+    }
+
+    if (shouldInitiateCall(peerId)) {
+      callPeer(peerId);
+    }
+  });
+
+  conn.on("data", (message) => handleDataMessage(peerId, message));
+  conn.on("close", () => removePeer(peerId));
+  conn.on("error", () => removePeer(peerId));
+}
+
+function handleDataMessage(peerId, message) {
+  const participant = getParticipant(peerId);
+
+  if (message.type === "hello" || message.type === "presence") {
+    participant.name = message.name && message.name !== "You" ? message.name : participantName(peerId);
+    participant.sharing = Boolean(message.sharing);
+    participant.micMuted = Boolean(message.micMuted);
+    renderParticipants();
+  }
+
+  if (message.type === "roster") {
+    message.peers
+      .filter((id) => id && id !== state.localId)
+      .forEach((id) => connectToPeer(id));
+  }
+
+  if (message.type === "peer-joined" && message.id && message.id !== state.localId) {
+    connectToPeer(message.id);
+  }
+
+  if (message.type === "recall" && shouldInitiateCall(peerId)) {
+    callPeer(peerId);
+  }
+
+  if (message.type === "peer-left" && message.id) {
+    removePeer(message.id);
+  }
+}
+
+function connectToPeer(peerId) {
+  if (!state.peer || !peerId || peerId === state.localId || state.conns.has(peerId)) return;
+  getParticipant(peerId);
+  const conn = state.peer.connect(peerId, { reliable: true });
+  attachDataConnection(conn);
+}
+
+function callPeer(peerId) {
+  if (!state.peer || !peerId || peerId === state.localId) return;
+  const existing = state.calls.get(peerId);
+  if (existing) existing.close();
+
+  const call = state.peer.call(peerId, getPublishStream(), {
+    metadata: {
+      sharing: Boolean(state.screenStream),
+      micMuted: state.micMuted || !state.micStream,
+    },
+  });
+  wireCall(call, peerId);
+}
+
+function wireCall(call, peerId) {
+  state.calls.set(peerId, call);
+
+  call.on("stream", (remoteStream) => {
+    const participant = getParticipant(peerId);
+    participant.stream = remoteStream;
+    if (call.metadata) {
+      participant.sharing = Boolean(call.metadata.sharing);
+      participant.micMuted = Boolean(call.metadata.micMuted);
+    }
+    if (!state.selectedId || state.selectedId === peerId) {
+      selectParticipant(peerId);
+    }
+    setStatus("Connected", "live");
+    setConnection("Mesh active");
+    renderParticipants();
+  });
+
+  call.on("close", () => {
+    if (state.calls.get(peerId) === call) {
+      state.calls.delete(peerId);
+    }
+  });
+
+  call.on("error", (error) => {
+    console.error(error);
+    setStatus("Media call failed", "error");
+  });
+}
+
+function republish() {
+  if (!state.localId) return;
+  updateLocalParticipant();
+  renderParticipants();
+  broadcastPresence();
+
+  currentPeerIds().forEach((peerId) => {
+    if (shouldInitiateCall(peerId)) {
+      callPeer(peerId);
+    } else {
+      send(state.conns.get(peerId), { type: "recall" });
+    }
+  });
+}
+
+function removePeer(peerId) {
+  const conn = state.conns.get(peerId);
+  if (conn) conn.close();
+  state.conns.delete(peerId);
+
+  const call = state.calls.get(peerId);
+  if (call) call.close();
+  state.calls.delete(peerId);
+
+  state.participants.delete(peerId);
+  if (state.selectedId === peerId) {
+    selectParticipant(state.localId || Array.from(state.participants.keys())[0] || "");
+  }
+  renderParticipants();
+}
+
+async function joinRoom() {
+  const code = normalizeRoomCode(els.roomInput.value || randomRoomCode());
+  setRoom(code);
+  cleanupPeer();
+
+  state.isHost = false;
+  setStatus("Joining room...", "live");
+  setConnection("Connecting");
+
+  const peer = new Peer(peerOptions);
+  state.peer = peer;
+  attachPeerEvents(peer, "viewer");
+
+  peer.on("open", () => {
+    if (state.localId === state.roomCode) return;
+    connectToPeer(state.roomCode);
+  });
+}
+
+async function createHostRoom() {
+  const code = normalizeRoomCode(els.roomInput.value || randomRoomCode());
+  setRoom(code);
+  cleanupPeer();
+
+  state.isHost = true;
+  setStatus("Opening room...", "live");
+  setConnection("Hosting");
+
+  const peer = new Peer(code, peerOptions);
+  state.peer = peer;
+  attachPeerEvents(peer, "host");
+}
+
+function attachPeerEvents(peer) {
+  peer.on("open", (id) => {
+    state.localId = id;
+    state.isHost = id === state.roomCode;
+    els.peerIdText.textContent = id;
+    setIconButton(els.joinBtn, state.isHost ? "radio" : "check", state.isHost ? "Room Open" : "Joined");
+    els.joinBtn.disabled = true;
+    els.shareBtn.disabled = false;
+    els.micBtn.disabled = false;
+    els.leaveBtn.disabled = false;
+    updateLocalParticipant();
+    selectParticipant(id);
+    setStatus(state.isHost ? "Room open" : "Joined room", "live");
+    setConnection(state.isHost ? "Hosting" : "Connected");
+    renderParticipants();
+  });
+
+  peer.on("connection", attachDataConnection);
+
+  peer.on("call", (incomingCall) => {
+    const peerId = incomingCall.peer;
+    incomingCall.answer(getPublishStream());
+    wireCall(incomingCall, peerId);
+  });
+
+  peer.on("error", (error) => {
+    if (error.type === "unavailable-id" && !state.isHost) {
+      setStatus("Room unavailable", "error");
+      setConnection("No host");
+      return;
+    }
+
+    if (error.type === "unavailable-id") {
+      joinRoom();
+      return;
+    }
+
+    console.error(error);
+    setStatus("PeerJS error", "error");
+    setConnection(error.type || "Error");
+  });
+}
+
+async function startScreenShare() {
+  if (!state.peer) {
+    await createHostRoom();
+  }
 
   try {
     state.screenStream = await navigator.mediaDevices.getDisplayMedia({
@@ -93,148 +418,159 @@ async function ensureScreenStream() {
       },
       audio: true,
     });
-    setVideoStream(state.screenStream);
-    state.screenStream.getVideoTracks()[0]?.addEventListener("ended", () => {
-      setStatus("Screen sharing stopped");
-      setConnection("Stopped", state.role === "host" ? "1 / 2" : null);
-      setVideoStream(null);
-      state.screenStream = null;
-    });
-    return state.screenStream;
+
+    state.screenStream.getVideoTracks()[0]?.addEventListener("ended", stopScreenShare);
+    els.shareBtn.querySelector("span").textContent = "Stop Share";
+    els.shareBtn.setAttribute("aria-pressed", "true");
+    setStatus("Sharing screen", "live");
+    republish();
   } catch (error) {
     setStatus("Screen share cancelled", "error");
-    throw error;
   }
 }
 
-function attachPeerEvents(peer, role) {
-  peer.on("open", (id) => {
-    els.peerIdText.textContent = id;
-    setStatus("Connected to signaling server", "live");
-    setConnection(role === "host" ? "Sharing" : "Connecting", "1 / 2");
-    els.leaveBtn.disabled = false;
-  });
-
-  peer.on("connection", (conn) => {
-    state.conn = conn;
-    conn.on("open", () => conn.send({ type: "hello", role }));
-  });
-
-  peer.on("call", async (incomingCall) => {
-    state.call = incomingCall;
-    const stream = await ensureScreenStream();
-    incomingCall.answer(stream);
-    wireCall(incomingCall);
-  });
-
-  peer.on("disconnected", () => {
-    setStatus("Signaling disconnected", "error");
-    setConnection("Disconnected");
-  });
-
-  peer.on("error", (error) => {
-    const conflict = error.type === "unavailable-id";
-    setStatus(conflict ? "Room code already in use" : "PeerJS error", "error");
-    setConnection(conflict ? "Choose another code" : error.type || "Error");
-    console.error(error);
-  });
-}
-
-function wireCall(call) {
-  call.on("stream", (remoteStream) => {
-    if (state.role === "viewer") {
-      setVideoStream(remoteStream);
-    }
-    setStatus(state.role === "host" ? "Viewer connected" : "Viewing screen", "live");
-    setConnection("Excellent", "2 / 2");
-  });
-
-  call.on("close", () => {
-    if (state.role === "viewer") {
-      setVideoStream(null);
-    }
-    setConnection("Peer left", state.role === "host" ? "1 / 2" : "0 / 2");
-  });
-
-  call.on("error", (error) => {
-    setStatus("Share failed", "error");
-    setConnection(error.type || "Call error");
-    console.error(error);
-  });
-}
-
-function getPlaceholderStream() {
-  if (state.placeholderStream) return state.placeholderStream;
-
-  const canvas = document.createElement("canvas");
-  canvas.width = 2;
-  canvas.height = 2;
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#050708";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  state.placeholderStream = canvas.captureStream(1);
-  return state.placeholderStream;
-}
-
-async function startSharing() {
-  const code = normalizeRoomCode(els.roomInput.value || randomRoomCode());
-  setRoom(code);
-  await ensureScreenStream();
-  destroyPeerOnly();
-  state.role = "host";
-  state.peer = new Peer(code, peerOptions);
-  attachPeerEvents(state.peer, "host");
-}
-
-async function viewRoom() {
-  const code = normalizeRoomCode(els.roomInput.value);
-  if (!code) {
-    setStatus("Enter a room code", "error");
-    return;
-  }
-
-  setRoom(code);
-  destroyPeerOnly();
-  state.role = "viewer";
-  state.peer = new Peer(peerOptions);
-  attachPeerEvents(state.peer, "viewer");
-
-  state.peer.on("open", () => {
-    state.conn = state.peer.connect(code);
-    state.call = state.peer.call(code, getPlaceholderStream());
-    wireCall(state.call);
-  });
-}
-
-function destroyPeerOnly() {
-  if (state.call) state.call.close();
-  if (state.conn) state.conn.close();
-  if (state.peer) state.peer.destroy();
-  state.call = null;
-  state.conn = null;
-  state.peer = null;
-  if (state.role === "viewer") {
-    setVideoStream(null);
-  }
-}
-
-function leaveRoom() {
-  destroyPeerOnly();
+function stopScreenShare() {
   if (state.screenStream) {
     state.screenStream.getTracks().forEach((track) => track.stop());
   }
-  if (state.placeholderStream) {
-    state.placeholderStream.getTracks().forEach((track) => track.stop());
-  }
   state.screenStream = null;
-  state.placeholderStream = null;
-  state.role = "idle";
-  setVideoStream(null);
+  els.shareBtn.querySelector("span").textContent = "Share Screen";
+  els.shareBtn.setAttribute("aria-pressed", "false");
+  setStatus("Screen sharing stopped");
+  republish();
+}
+
+async function toggleScreenShare() {
+  if (state.screenStream) {
+    stopScreenShare();
+  } else {
+    await startScreenShare();
+  }
+}
+
+async function toggleMic() {
+  if (!state.peer) {
+    await createHostRoom();
+  }
+
+  if (!state.micStream) {
+    try {
+      state.micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      state.micMuted = false;
+    } catch (error) {
+      setStatus("Microphone blocked", "error");
+      return;
+    }
+  } else {
+    state.micMuted = !state.micMuted;
+  }
+
+  const micTrack = state.micStream.getAudioTracks()[0];
+  if (micTrack) micTrack.enabled = !state.micMuted;
+
+  els.micBtn.setAttribute("aria-pressed", String(state.micMuted));
+  setIconButton(els.micBtn, state.micMuted ? "mic-off" : "mic", state.micMuted ? "Unmute" : "Mute");
+  republish();
+}
+
+function selectParticipant(id) {
+  if (!id || !state.participants.has(id)) return;
+  state.selectedId = id;
+  const participant = state.participants.get(id);
+  els.mainVideo.srcObject = participant.stream;
+  els.mainVideo.muted = id === state.localId;
+  els.stageEmpty.classList.toggle("hidden", Boolean(participant.stream && participant.sharing));
+  renderParticipants();
+}
+
+function renderParticipants() {
+  const participants = Array.from(state.participants.values());
+  els.participantCount.textContent = String(participants.length);
+  els.sidebarCount.textContent = `${participants.filter((p) => p.sharing).length} live`;
+
+  participants.sort((a, b) => {
+    if (a.id === state.localId) return -1;
+    if (b.id === state.localId) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  els.participantList.innerHTML = "";
+  participants.forEach((participant) => {
+    const button = document.createElement("button");
+    button.className = `participant-card${participant.id === state.selectedId ? " selected" : ""}`;
+    button.type = "button";
+    button.addEventListener("click", () => selectParticipant(participant.id));
+
+    const thumbWrap = document.createElement("div");
+    thumbWrap.className = "thumb-wrap";
+
+    const video = document.createElement("video");
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = true;
+    video.srcObject = participant.stream;
+
+    const empty = document.createElement("div");
+    empty.className = `thumb-empty${participant.stream && participant.sharing ? " hidden" : ""}`;
+    empty.innerHTML = `<i data-lucide="monitor-off"></i><span>No screen</span>`;
+
+    thumbWrap.append(video, empty);
+
+    const info = document.createElement("div");
+    info.className = "participant-info";
+    info.innerHTML = `
+      <span class="participant-name">${participant.name}</span>
+      <span class="participant-badges">
+        <i class="${participant.sharing ? "live" : ""}" data-lucide="monitor-up"></i>
+        <i class="${participant.micMuted ? "muted" : "live"}" data-lucide="${participant.micMuted ? "mic-off" : "mic"}"></i>
+      </span>
+    `;
+
+    button.append(thumbWrap, info);
+    els.participantList.append(button);
+  });
+
+  window.lucide?.createIcons();
+}
+
+function cleanupPeer() {
+  state.conns.forEach((conn) => conn.close());
+  state.calls.forEach((call) => call.close());
+  if (state.peer) state.peer.destroy();
+  state.peer = null;
+  state.conns.clear();
+  state.calls.clear();
+  state.participants.clear();
+  state.localId = "";
+  state.selectedId = "";
+}
+
+function leaveRoom() {
+  broadcast({ type: "peer-left", id: state.localId });
+  cleanupPeer();
+  if (state.screenStream) state.screenStream.getTracks().forEach((track) => track.stop());
+  if (state.micStream) state.micStream.getTracks().forEach((track) => track.stop());
+  if (state.placeholderTrack) state.placeholderTrack.stop();
+  state.screenStream = null;
+  state.micStream = null;
+  state.placeholderTrack = null;
+  state.micMuted = true;
+  state.isHost = false;
+  els.mainVideo.srcObject = null;
+  els.stageEmpty.classList.remove("hidden");
   els.peerIdText.textContent = "none";
-  els.participantCount.textContent = "0 / 2";
+  els.joinBtn.disabled = false;
+  setIconButton(els.joinBtn, "log-in", "Join Room");
+  els.shareBtn.disabled = true;
+  els.shareBtn.querySelector("span").textContent = "Share Screen";
+  els.shareBtn.setAttribute("aria-pressed", "false");
+  els.micBtn.disabled = true;
+  els.micBtn.setAttribute("aria-pressed", "false");
+  els.micBtn.innerHTML = `<i data-lucide="mic"></i><span>Mic On</span>`;
   els.leaveBtn.disabled = true;
   setStatus("Not connected");
   setConnection("Idle");
+  renderParticipants();
 }
 
 async function copyShareLink() {
@@ -254,17 +590,22 @@ function showControls() {
 }
 
 function boot() {
-  if (window.lucide) {
-    window.lucide.createIcons();
-  }
+  window.lucide?.createIcons();
 
   const params = new URLSearchParams(window.location.search);
   setRoom(params.get("room") || randomRoomCode());
 
   els.roomInput.addEventListener("input", () => setRoom(els.roomInput.value));
   els.randomBtn.addEventListener("click", () => setRoom(randomRoomCode()));
-  els.shareBtn.addEventListener("click", startSharing);
-  els.joinBtn.addEventListener("click", viewRoom);
+  els.joinBtn.addEventListener("click", () => {
+    if (normalizeRoomCode(els.roomInput.value) === state.roomCode && !state.peer) {
+      createHostRoom();
+    } else {
+      joinRoom();
+    }
+  });
+  els.shareBtn.addEventListener("click", toggleScreenShare);
+  els.micBtn.addEventListener("click", toggleMic);
   els.copyBtn.addEventListener("click", copyShareLink);
   els.leaveBtn.addEventListener("click", leaveRoom);
   els.hideControlsBtn.addEventListener("click", hideControls);

@@ -10,74 +10,87 @@
     <script defer src="app.js"></script>
   </head>
   <body>
-    <main class="share-shell">
-      <video id="screenVideo" class="screen-video" autoplay playsinline muted></video>
-
-      <section class="empty-state" id="emptyState" aria-live="polite">
-        <i data-lucide="monitor-up"></i>
-        <h1>UTG Meet</h1>
-        <p>Start a room to share your screen, or enter a room code to watch.</p>
-      </section>
-
-      <div class="top-status">
-        <a class="brand" href="./" aria-label="UTG Meet home"><span>UTG</span> Meet</a>
-        <div class="signal-status">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="signalText">Ready</span>
-          <i data-lucide="wifi"></i>
+    <main class="meet-shell">
+      <section class="main-stage" aria-label="Selected screen">
+        <video id="mainVideo" class="main-video" autoplay playsinline muted></video>
+        <div class="stage-empty" id="stageEmpty" aria-live="polite">
+          <i data-lucide="monitor-up"></i>
+          <h1>UTG Meet</h1>
+          <p>Join a room, share your screen, and choose whose screen to view.</p>
         </div>
-      </div>
 
-      <section class="control-bar" id="controlBar" aria-label="Screen share controls">
-        <div class="room-controls">
-          <label for="roomInput">Room Code</label>
-          <div class="input-row">
-            <input id="roomInput" type="text" autocomplete="off" spellcheck="false" maxlength="32" placeholder="ABCD1234">
-            <button id="randomBtn" class="icon-button" type="button" title="Generate room code" aria-label="Generate room code">
-              <i data-lucide="sparkles"></i>
+        <div class="top-status">
+          <a class="brand" href="./" aria-label="UTG Meet home"><span>UTG</span> Meet</a>
+          <div class="signal-status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="signalText">Ready</span>
+            <i data-lucide="wifi"></i>
+          </div>
+        </div>
+
+        <section class="control-bar" id="controlBar" aria-label="Meeting controls">
+          <div class="room-controls">
+            <label for="roomInput">Room Code</label>
+            <div class="input-row">
+              <input id="roomInput" type="text" autocomplete="off" spellcheck="false" maxlength="32" placeholder="ABCD1234">
+              <button id="randomBtn" class="icon-button" type="button" title="Generate room code" aria-label="Generate room code">
+                <i data-lucide="sparkles"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="action-controls">
+            <button id="joinBtn" class="pill-control primary" type="button">
+              <i data-lucide="log-in"></i>
+              <span>Join Room</span>
+            </button>
+            <button id="shareBtn" class="pill-control" type="button" disabled>
+              <i data-lucide="monitor-up"></i>
+              <span>Share Screen</span>
+            </button>
+            <button id="micBtn" class="pill-control" type="button" disabled aria-pressed="false">
+              <i data-lucide="mic"></i>
+              <span>Mic On</span>
+            </button>
+            <button id="copyBtn" class="icon-pill" type="button" title="Copy room link" aria-label="Copy room link">
+              <i data-lucide="link"></i>
+            </button>
+            <button id="leaveBtn" class="icon-pill danger" type="button" title="Leave room" aria-label="Leave room" disabled>
+              <i data-lucide="log-out"></i>
+            </button>
+            <button id="hideControlsBtn" class="icon-pill" type="button" title="Hide controls" aria-label="Hide controls">
+              <i data-lucide="chevron-down"></i>
             </button>
           </div>
-        </div>
 
-        <div class="action-controls">
-          <button id="shareBtn" class="pill-control primary" type="button">
-            <i data-lucide="monitor-up"></i>
-            <span>Start Sharing</span>
-          </button>
-          <button id="joinBtn" class="pill-control" type="button">
-            <i data-lucide="eye"></i>
-            <span>View Room</span>
-          </button>
-          <button id="copyBtn" class="icon-pill" type="button" title="Copy room link" aria-label="Copy room link" disabled>
-            <i data-lucide="link"></i>
-          </button>
-          <button id="leaveBtn" class="icon-pill danger" type="button" title="Leave room" aria-label="Leave room" disabled>
-            <i data-lucide="log-out"></i>
-          </button>
-          <button id="hideControlsBtn" class="icon-pill" type="button" title="Hide controls" aria-label="Hide controls">
-            <i data-lucide="chevron-down"></i>
-          </button>
-        </div>
+          <div class="room-meta">
+            <div>
+              <span>Participants</span>
+              <strong id="participantCount">0</strong>
+            </div>
+            <div>
+              <span>Connection</span>
+              <strong id="connectionState">Idle</strong>
+            </div>
+            <div>
+              <span>Your ID</span>
+              <strong id="peerIdText">none</strong>
+            </div>
+          </div>
+        </section>
 
-        <div class="room-meta">
-          <div>
-            <span>Participants</span>
-            <strong id="participantCount">0 / 2</strong>
-          </div>
-          <div>
-            <span>Connection</span>
-            <strong id="connectionState">Idle</strong>
-          </div>
-          <div>
-            <span>Peer ID</span>
-            <strong id="peerIdText">none</strong>
-          </div>
-        </div>
+        <button id="showControlsBtn" class="show-controls" type="button" aria-label="Show controls" title="Show controls" hidden>
+          <i data-lucide="chevron-up"></i>
+        </button>
       </section>
 
-      <button id="showControlsBtn" class="show-controls" type="button" aria-label="Show controls" title="Show controls" hidden>
-        <i data-lucide="chevron-up"></i>
-      </button>
+      <aside class="participant-sidebar" aria-label="Participant screens">
+        <header>
+          <h2>Screens</h2>
+          <span id="sidebarCount">0 live</span>
+        </header>
+        <div class="participant-list" id="participantList"></div>
+      </aside>
     </main>
   </body>
 </html>
