@@ -1,4 +1,4 @@
-# Peer Room
+# UTG Meet
 
 A GitHub Pages-hostable two-person WebRTC screen-sharing room using PeerJS.
 
