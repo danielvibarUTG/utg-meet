@@ -80,6 +80,13 @@ function setIconButton(button, icon, label) {
   window.lucide?.createIcons();
 }
 
+function setEnteredRoom(entered) {
+  els.joinBtn.hidden = entered;
+  els.leaveBtn.hidden = !entered;
+  els.joinBtn.disabled = entered;
+  els.leaveBtn.disabled = !entered;
+}
+
 function setRoom(code) {
   state.roomCode = normalizeRoomCode(code);
   els.roomInput.value = state.roomCode;
@@ -367,11 +374,10 @@ function attachPeerEvents(peer) {
     state.localId = id;
     state.isHost = id === state.roomCode;
     els.peerIdText.textContent = id;
-    setIconButton(els.joinBtn, state.isHost ? "radio" : "check", state.isHost ? "Room Open" : "Joined");
-    els.joinBtn.disabled = true;
+    setIconButton(els.joinBtn, "log-in", "Enter Room");
     els.shareBtn.disabled = false;
     els.micBtn.disabled = false;
-    els.leaveBtn.disabled = false;
+    setEnteredRoom(true);
     updateLocalParticipant();
     selectParticipant(id);
     setStatus(state.isHost ? "Room open" : "Joined room", "live");
@@ -559,15 +565,14 @@ function leaveRoom() {
   els.mainVideo.srcObject = null;
   els.stageEmpty.classList.remove("hidden");
   els.peerIdText.textContent = "none";
-  els.joinBtn.disabled = false;
   setIconButton(els.joinBtn, "log-in", "Enter Room");
+  setEnteredRoom(false);
   els.shareBtn.disabled = true;
   els.shareBtn.querySelector("span").textContent = "Share Screen";
   els.shareBtn.setAttribute("aria-pressed", "false");
   els.micBtn.disabled = true;
   els.micBtn.setAttribute("aria-pressed", "false");
   els.micBtn.innerHTML = `<i data-lucide="mic"></i><span>Mic On</span>`;
-  els.leaveBtn.disabled = true;
   setStatus("Not connected");
   setConnection("Idle");
   renderParticipants();
@@ -610,6 +615,8 @@ function boot() {
   els.leaveBtn.addEventListener("click", leaveRoom);
   els.hideControlsBtn.addEventListener("click", hideControls);
   els.showControlsBtn.addEventListener("click", showControls);
+  setEnteredRoom(false);
 }
 
+window.addEventListener("beforeunload", leaveRoom);
 boot();
