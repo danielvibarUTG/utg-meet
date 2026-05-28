@@ -560,7 +560,7 @@ function leaveRoom() {
   els.stageEmpty.classList.remove("hidden");
   els.peerIdText.textContent = "none";
   els.joinBtn.disabled = false;
-  setIconButton(els.joinBtn, "log-in", "Join Room");
+  setIconButton(els.joinBtn, "log-in", "Enter Room");
   els.shareBtn.disabled = true;
   els.shareBtn.querySelector("span").textContent = "Share Screen";
   els.shareBtn.setAttribute("aria-pressed", "false");
@@ -612,5 +612,4 @@ function boot() {
   els.showControlsBtn.addEventListener("click", showControls);
 }
 
-window.addEventListener("beforeunload", leaveRoom);
 boot();
